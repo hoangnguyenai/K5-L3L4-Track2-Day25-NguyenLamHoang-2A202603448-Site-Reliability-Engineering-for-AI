@@ -10,9 +10,9 @@ CONFIG = {
     "fallback_model": "fallback-small",
     "max_attempts": 2,
     "request_timeout_s": 0.75,
-    "max_inflight": 1000,
-    "tenant_rate_per_s": 1000.0,
-    "tenant_burst": 1000,
+    "max_inflight": 14,
+    "tenant_rate_per_s": 9.5,
+    "tenant_burst": 13,
     "breaker_failure_threshold": 3,
     "breaker_reset_s": 2.0,
 }
@@ -76,17 +76,30 @@ class CircuitBreaker:
 
 
 class TokenBucket:
-    """Allow all requests until per-tenant admission is enabled."""
+    """Refill per-tenant burst credit with elapsed monotonic time."""
 
     def __init__(self, rate_per_s: float, burst: int):
-        pass
+        self.rate_per_s = rate_per_s
+        self.burst = burst
+        self.tokens = float(burst)
+        self.updated_at = now()
+        self.lock = threading.Lock()
 
     def allow(self) -> bool:
-        return True
+        with self.lock:
+            timestamp = now()
+            elapsed = timestamp - self.updated_at
+            self.updated_at = timestamp
+            self.tokens = min(self.burst, self.tokens + elapsed * self.rate_per_s)
+            if self.tokens < 1:
+                return False
+            self.tokens -= 1
+            return True
 
 
 def should_shed(inflight: int, recent_p95_ttft_ms: float | None) -> bool:
-    return False
+    """Limit work in flight without depending on a stale latency sample."""
+    return inflight >= CONFIG["max_inflight"]
 
 
 def now() -> float:
